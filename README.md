@@ -83,8 +83,7 @@ HTTP/1.1 404 Not Found
 
 ## The mortality experiment
 
-*(create a task, restart the server, GET /tasks — write two sentences here
-about what you observe and why it happens.)*
+After restarting the server, the task I created (id 4, "temporary task") disappeared, leaving only the 3 original seed tasks. This happens because tasks live in a Python list in memory rather than on disk, so restarting the process wipes everything except what's hardcoded at startup.
 
 ## Notes on implementation choices
 
