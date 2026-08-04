@@ -79,7 +79,7 @@ HTTP/1.1 404 Not Found
 
 ## Swagger UI screenshot
 
-*(paste your own screenshot here after running `Try it out` at `/docs`)*
+![Swagger UI](swagger-screenshot.png)
 
 ## The mortality experiment
 
