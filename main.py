@@ -1,14 +1,4 @@
-"""
-Task API — a small in-memory CRUD API built with FastAPI.
 
-Run with:
-    uvicorn main:app --reload --port 8000
-
-Then visit:
-    http://localhost:8000/          -> API info
-    http://localhost:8000/health    -> health check
-    http://localhost:8000/docs      -> Swagger UI (auto-generated)
-"""
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
