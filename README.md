@@ -399,3 +399,92 @@ Verified against the live Docker Compose stack:
 - [x] Entire stack starts with `docker compose up`
 - [x] Persistence verified across both `docker compose restart api` and `docker compose down` / `docker compose up -d`
 - [x] Automated tests pass against both isolated test double and isolated PostgreSQL database
+
+---
+
+# Week 4 Assignment A4: Auth — Login & Protect
+
+Extended in **Week 4 Assignment A4 (`BE-03`)** to add **Supabase Auth** (`signup`, `login`, `logout`) and reusable **JWT Bearer token verification** (`Depends(get_current_user)`) with **Swagger UI `HTTPBearer`** support, while preserving all A1–A3 task endpoints.
+
+## 1. Supabase Setup & Environment Variables
+
+1. Create a free project at [supabase.com](https://supabase.com).
+2. Open **Project Settings → API** and copy:
+   - **Project URL** → `SUPABASE_URL`
+   - **anon public key** → `SUPABASE_KEY` (use **only** the `anon` key; never use `service_role` in this app).
+3. For this practice project, disable email confirmation so newly signed-up users can log in immediately:
+   - Open **Authentication → Sign In / Providers → Email** and turn **Confirm email** **off**.
+4. Copy `.env.example` to `.env` (`.env` is git-ignored and must never be committed):
+
+| Variable | Description | Example / Default |
+|----------|-------------|-------------------|
+| `SUPABASE_URL` | Supabase Project URL | `https://your-project-ref.supabase.co` |
+| `SUPABASE_KEY` | Supabase public `anon` key (never `service_role`) | `your-supabase-anon-key` |
+| `PORT` | Server port | `8000` |
+
+## 2. Running the Server
+
+Install dependencies and start the server with one command:
+
+```bash
+pip install -r requirements.txt
+uvicorn main:app --reload --port 8000
+```
+
+## 3. A4 Auth & Protected Endpoints
+
+| Method | Path | Auth Required | Success | Errors |
+|--------|------|:-------------:|---------|--------|
+| `POST` | `/auth/signup` | No | `201` (Supabase user) | `400` missing/empty `email` or `password` |
+| `POST` | `/auth/login` | No | `200` (`access_token`, `refresh_token`) | `400` missing/empty fields · `401` `{"error": "Invalid login credentials"}` |
+| `POST` | `/auth/logout` | Yes (`Bearer`) | `204` No Content | `401` missing/malformed/invalid token |
+| `GET` | `/public/info` | No | `200` (`{"message": "Welcome stranger! This info is public."}`) | — |
+| `GET` | `/protected/profile` | Yes (`Bearer`) | `200` (`id`, `email`, `created_at`) | `401` missing/malformed/invalid token |
+| `GET` | `/protected/dashboard` | Yes (`Bearer`) | `200` (dashboard greeting + safe user metadata) | `401` missing/malformed/invalid token |
+
+All protected routes (`/protected/profile`, `/protected/dashboard`, and `/auth/logout`) reuse the single `get_current_user` FastAPI dependency in `auth.py`, which extracts the Bearer token via `HTTPBearer(auto_error=False)` and verifies it with `supabase.auth.get_user(token)`.
+
+> **Note on Logout Semantics:** `POST /auth/logout` calls `supabase.auth.sign_out()` on the Supabase client session. Because access tokens are stateless JWTs, `sign_out()` ends the SDK session and revokes the refresh session on Supabase, but an already-issued access JWT may remain accepted until its natural expiry unless explicitly revoked.
+
+## 4. Testing Auth Flows (`curl` & `pytest`)
+
+### Automated Tests
+Run the full test suite (A1–A3 + A4 mocked auth tests):
+
+```bash
+python -m pytest -v
+```
+
+### Manual `curl` Flow (with live Supabase credentials in `.env`)
+1. **Sign up:**
+   ```bash
+   curl -i -X POST http://localhost:8000/auth/signup \
+     -H "Content-Type: application/json" \
+     -d '{"email":"test@example.com","password":"password123"}'
+   ```
+2. **Log in:**
+   ```bash
+   curl -i -X POST http://localhost:8000/auth/login \
+     -H "Content-Type: application/json" \
+     -d '{"email":"test@example.com","password":"password123"}'
+   ```
+3. **Call public & protected routes:**
+   ```bash
+   curl -i http://localhost:8000/public/info
+   curl -i http://localhost:8000/protected/profile
+   curl -i http://localhost:8000/protected/profile -H "Authorization: Bearer <ACCESS_TOKEN>"
+   curl -i http://localhost:8000/protected/dashboard -H "Authorization: Bearer <ACCESS_TOKEN>"
+   ```
+4. **Log out:**
+   ```bash
+   curl -i -X POST http://localhost:8000/auth/logout -H "Authorization: Bearer <ACCESS_TOKEN>"
+   ```
+
+## 5. Swagger UI Bearer Authentication (`/docs`)
+
+1. Start the server and open `http://localhost:8000/docs`.
+2. Click the **Authorize** button (padlock icon) at the top right.
+3. Paste your `access_token` from `POST /auth/login` into the `HTTPBearer` value field (Swagger automatically prepends `Bearer `) and click **Authorize**.
+4. Protected routes (`/protected/profile`, `/protected/dashboard`, `/auth/logout`) display lock icons; click **Try it out** → **Execute** to send the `Authorization: Bearer <token>` header.
+
+*(Note: Ensure no real tokens or `.env` secrets are visible when capturing a Swagger UI screenshot for GitHub.)*
