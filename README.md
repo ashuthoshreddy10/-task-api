@@ -487,4 +487,9 @@ python -m pytest -v
 3. Paste your `access_token` from `POST /auth/login` into the `HTTPBearer` value field (Swagger automatically prepends `Bearer `) and click **Authorize**.
 4. Protected routes (`/protected/profile`, `/protected/dashboard`, `/auth/logout`) display lock icons; click **Try it out** → **Execute** to send the `Authorization: Bearer <token>` header.
 
+### Swagger UI - Bearer Authentication
+
+![Swagger UI showing A4 routes and bearer-auth locks](docs/screenshots/01-swagger-endpoints.png)
+
 *(Note: Ensure no real tokens or `.env` secrets are visible when capturing a Swagger UI screenshot for GitHub.)*
+
