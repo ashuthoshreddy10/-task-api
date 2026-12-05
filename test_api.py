@@ -1,31 +1,206 @@
 import os
 import sqlite3
-import subprocess
-import sys
-import time
 from pathlib import Path
+from typing import Optional
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from database import get_connection, init_db
+from database import set_repository
 from main import app
+from postgres_repository import DEFAULT_TASKS, PostgresTaskRepository, get_database_url
+from repository import TaskRepository
+
+
+class SQLiteTestRepository(TaskRepository):
+    """Isolated temporary SQLite TaskRepository used to verify the API contract without touching Postgres."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    @staticmethod
+    def _row_to_task(row: sqlite3.Row) -> dict:
+        return {"id": row["id"], "title": row["title"], "done": bool(row["done"])}
+
+    def init_db(self) -> None:
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS tasks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        title TEXT NOT NULL,
+                        done BOOLEAN NOT NULL DEFAULT 0
+                    )
+                    """
+                )
+                count = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+                if count == 0:
+                    conn.executemany(
+                        "INSERT INTO tasks (title, done) VALUES (?, ?)",
+                        [(t["title"], int(t["done"])) for t in DEFAULT_TASKS],
+                    )
+        finally:
+            conn.close()
+
+    def close(self) -> None:
+        pass
+
+    def health_check(self) -> bool:
+        conn = self._connect()
+        try:
+            conn.execute("SELECT 1").fetchone()
+            return True
+        finally:
+            conn.close()
+
+    def list_tasks(
+        self,
+        done: Optional[bool] = None,
+        search: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> list[dict]:
+        query = "SELECT id, title, done FROM tasks"
+        conditions: list[str] = []
+        params: list[object] = []
+
+        if done is not None:
+            conditions.append("done = ?")
+            params.append(int(done))
+        if search:
+            conditions.append("INSTR(LOWER(title), ?) > 0")
+            params.append(search.lower())
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+        query += " ORDER BY id ASC"
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        elif offset:
+            query += " LIMIT -1 OFFSET ?"
+            params.append(offset)
+
+        conn = self._connect()
+        try:
+            rows = conn.execute(query, params).fetchall()
+            return [self._row_to_task(r) for r in rows]
+        finally:
+            conn.close()
+
+    def get_task(self, task_id: int) -> Optional[dict]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT id, title, done FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            return self._row_to_task(row) if row is not None else None
+        finally:
+            conn.close()
+
+    def get_stats(self) -> dict:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    COALESCE(SUM(CASE WHEN done = 1 THEN 1 ELSE 0 END), 0) AS done_count
+                FROM tasks
+                """
+            ).fetchone()
+            total = row["total"]
+            done_count = row["done_count"]
+            return {"total": total, "done": done_count, "open": total - done_count}
+        finally:
+            conn.close()
+
+    def create_task(self, title: str) -> dict:
+        conn = self._connect()
+        try:
+            with conn:
+                cur = conn.execute(
+                    "INSERT INTO tasks (title, done) VALUES (?, ?)", (title, 0)
+                )
+                return {"id": cur.lastrowid, "title": title, "done": False}
+        finally:
+            conn.close()
+
+    def update_task(
+        self,
+        task_id: int,
+        title: Optional[str] = None,
+        done: Optional[bool] = None,
+    ) -> Optional[dict]:
+        conn = self._connect()
+        try:
+            with conn:
+                row = conn.execute(
+                    "SELECT id, title, done FROM tasks WHERE id = ?", (task_id,)
+                ).fetchone()
+                if row is None:
+                    return None
+                new_title = title if title is not None else row["title"]
+                new_done = int(done) if done is not None else row["done"]
+                conn.execute(
+                    "UPDATE tasks SET title = ?, done = ? WHERE id = ?",
+                    (new_title, new_done, task_id),
+                )
+                return {"id": task_id, "title": new_title, "done": bool(new_done)}
+        finally:
+            conn.close()
+
+    def delete_task(self, task_id: int) -> bool:
+        conn = self._connect()
+        try:
+            with conn:
+                cur = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+                return cur.rowcount > 0
+        finally:
+            conn.close()
+
+    def reset_tasks(self) -> list[dict]:
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute("DELETE FROM tasks")
+                conn.execute("DELETE FROM sqlite_sequence WHERE name = 'tasks'")
+                conn.executemany(
+                    "INSERT INTO tasks (title, done) VALUES (?, ?)",
+                    [(t["title"], int(t["done"])) for t in DEFAULT_TASKS],
+                )
+        finally:
+            conn.close()
+        return self.list_tasks()
 
 
 @pytest.fixture()
-def temp_db(tmp_path, monkeypatch):
-    """Provide an isolated temporary SQLite database path for each test."""
-    db_file = tmp_path / "test_tasks.db"
-    monkeypatch.setenv("TASKS_DB_PATH", str(db_file))
-    return db_file
+def isolated_repo(tmp_path):
+    """Provide an isolated repository per test so the user's Postgres/SQLite data is never touched."""
+    test_pg_url = os.environ.get("TEST_DATABASE_URL")
+    if test_pg_url:
+        repo = PostgresTaskRepository(database_url=test_pg_url, max_retries=3, retry_delay=0.5)
+        set_repository(repo)
+        repo.init_db()
+        repo.reset_tasks()
+        yield repo
+        set_repository(None)
+    else:
+        db_file = tmp_path / "test_tasks.db"
+        repo = SQLiteTestRepository(db_file)
+        set_repository(repo)
+        yield repo
+        set_repository(None)
 
 
-def test_db_auto_created_and_seeded_once(temp_db):
-    assert not temp_db.exists()
-
+def test_db_auto_created_and_seeded_once(isolated_repo):
     with TestClient(app) as client:
-        assert temp_db.exists()
         resp = client.get("/tasks")
         assert resp.status_code == 200
         tasks = resp.json()
@@ -36,34 +211,22 @@ def test_db_auto_created_and_seeded_once(temp_db):
             {"id": 3, "title": "Write README", "done": True},
         ]
 
-    # Restarting the app must not duplicate seed rows
+    # Re-initializing on restart must not duplicate seed rows
+    set_repository(isolated_repo)
     with TestClient(app) as client:
         resp = client.get("/tasks")
         assert resp.status_code == 200
         assert len(resp.json()) == 3
 
 
-def test_schema_and_sqlite_boolean_representation(temp_db):
-    init_db(temp_db)
-    conn = get_connection(temp_db)
-    try:
-        cols = {
-            row["name"]: row["type"]
-            for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
-        }
-        assert cols == {"id": "INTEGER", "title": "TEXT", "done": "BOOLEAN"}
-
-        raw_rows = conn.execute("SELECT id, title, done FROM tasks ORDER BY id").fetchall()
-        assert [(r["id"], r["title"], r["done"]) for r in raw_rows] == [
-            (1, "Buy milk", 0),
-            (2, "Walk the dog", 0),
-            (3, "Write README", 1),
-        ]
-    finally:
-        conn.close()
+def test_health_endpoint(isolated_repo):
+    with TestClient(app) as client:
+        resp = client.get("/health")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok", "db": "ok"}
 
 
-def test_get_single_task_and_404(temp_db):
+def test_get_single_task_and_404(isolated_repo):
     with TestClient(app) as client:
         resp = client.get("/tasks/1")
         assert resp.status_code == 200
@@ -74,7 +237,7 @@ def test_get_single_task_and_404(temp_db):
         assert missing.json() == {"error": "Task 999 not found"}
 
 
-def test_create_task_and_validation(temp_db):
+def test_create_task_and_validation(isolated_repo):
     with TestClient(app) as client:
         r_missing = client.post("/tasks", json={})
         assert r_missing.status_code == 400
@@ -84,12 +247,12 @@ def test_create_task_and_validation(temp_db):
         assert r_empty.status_code == 400
         assert "error" in r_empty.json()
 
-        r_created = client.post("/tasks", json={"title": "  Learn SQLite  "})
+        r_created = client.post("/tasks", json={"title": "  Learn Postgres  "})
         assert r_created.status_code == 201
-        assert r_created.json() == {"id": 4, "title": "Learn SQLite", "done": False}
+        assert r_created.json() == {"id": 4, "title": "Learn Postgres", "done": False}
 
 
-def test_update_task_and_validation(temp_db):
+def test_update_task_and_validation(isolated_repo):
     with TestClient(app) as client:
         r404 = client.put("/tasks/999", json={"done": True})
         assert r404.status_code == 404
@@ -112,7 +275,7 @@ def test_update_task_and_validation(temp_db):
         assert r_title.json() == {"id": 2, "title": "Walk the dog twice", "done": True}
 
 
-def test_delete_task_and_404(temp_db):
+def test_delete_task_and_404(isolated_repo):
     with TestClient(app) as client:
         r404 = client.delete("/tasks/999")
         assert r404.status_code == 404
@@ -126,7 +289,7 @@ def test_delete_task_and_404(temp_db):
         assert r_check.status_code == 404
 
 
-def test_query_filters_stats_and_reset(temp_db):
+def test_query_filters_stats_and_reset(isolated_repo):
     with TestClient(app) as client:
         assert client.get("/tasks?done=true").json() == [
             {"id": 3, "title": "Write README", "done": True}
@@ -145,12 +308,13 @@ def test_query_filters_stats_and_reset(temp_db):
         assert len(reset_resp.json()) == 3
 
 
-def test_persistence_across_restarts(temp_db):
+def test_persistence_across_restarts(isolated_repo):
     with TestClient(app) as client:
         created = client.post("/tasks", json={"title": "Survives restart"}).json()
         client.put(f"/tasks/{created['id']}", json={"done": True})
         client.delete("/tasks/1")
 
+    set_repository(isolated_repo)
     with TestClient(app) as client_after_restart:
         tasks = client_after_restart.get("/tasks").json()
         ids = [t["id"] for t in tasks]
@@ -160,7 +324,7 @@ def test_persistence_across_restarts(temp_db):
         assert fetched == {"id": created["id"], "title": "Survives restart", "done": True}
 
 
-def test_sql_injection_safety(temp_db):
+def test_sql_injection_safety(isolated_repo):
     payload = "x'); DROP TABLE tasks; --"
     with TestClient(app) as client:
         r = client.post("/tasks", json={"title": payload})
@@ -175,61 +339,19 @@ def test_sql_injection_safety(temp_db):
         assert len(all_tasks) == 4
 
 
-def test_uvicorn_startup_and_persistence_from_subprocess(temp_db):
-    """Verify the documented uvicorn startup command works end-to-end across restarts."""
-    env = os.environ.copy()
-    env["TASKS_DB_PATH"] = str(temp_db)
-    project_dir = str(Path(__file__).resolve().parent)
+def test_database_url_normalization(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgres://postgres:dev@db:5432/tasks")
+    assert get_database_url() == "postgresql://postgres:dev@db:5432/tasks"
 
-    proc1 = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "main:app", "--port", "8765"],
-        cwd=project_dir,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:dev@localhost:5432/tasks")
+    assert get_database_url() == "postgresql://postgres:dev@localhost:5432/tasks"
+
+
+def test_postgres_retry_fails_clearly_when_unreachable():
+    repo = PostgresTaskRepository(
+        database_url="postgresql://postgres:dev@127.0.0.1:59999/tasks",
+        max_retries=2,
+        retry_delay=0.1,
     )
-    try:
-        for _ in range(30):
-            try:
-                r = httpx.get("http://127.0.0.1:8765/health", timeout=0.5)
-                if r.status_code == 200:
-                    break
-            except Exception:
-                time.sleep(0.2)
-        else:
-            pytest.fail("uvicorn server did not become ready in time")
-
-        created = httpx.post(
-            "http://127.0.0.1:8765/tasks",
-            json={"title": "Real process task"},
-            timeout=2.0,
-        )
-        assert created.status_code == 201
-    finally:
-        proc1.terminate()
-        proc1.wait(timeout=5)
-
-    proc2 = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "main:app", "--port", "8766"],
-        cwd=project_dir,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        for _ in range(30):
-            try:
-                r = httpx.get("http://127.0.0.1:8766/health", timeout=0.5)
-                if r.status_code == 200:
-                    break
-            except Exception:
-                time.sleep(0.2)
-        else:
-            pytest.fail("second uvicorn server did not become ready in time")
-
-        tasks = httpx.get("http://127.0.0.1:8766/tasks", timeout=2.0).json()
-        assert len(tasks) == 4
-        assert any(t["title"] == "Real process task" for t in tasks)
-    finally:
-        proc2.terminate()
-        proc2.wait(timeout=5)
+    with pytest.raises(RuntimeError, match="Could not connect to PostgreSQL after 2 attempts"):
+        repo.init_db()

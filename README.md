@@ -207,3 +207,195 @@ An alternative single-file SQLite implementation is included in [`ai-version/mai
 - [x] Stage 4: All 5 Stage 4 SQL queries verified safely (`explore_sqlite.py`)
 - [x] Stage 5: README updated with setup, schema, curl examples, SQL docs, and test results
 - [ ] Manual: Capture `db-browser-screenshot.png` in DB Browser for SQLite (optional if submitting with placeholder/instructions)
+
+
+---
+
+# Week 3 Assignment A3 — Containerize Your Stack (`BE-04`)
+
+## 1. Overview & Architecture
+
+In A3, the Task API storage backend is migrated from SQLite (`tasks.db`) to **PostgreSQL** running in a Docker container, and the entire application + database stack is orchestrated with **Docker Compose** (`docker compose up`).
+
+```text
+Client
+  |
+  v
+FastAPI Routes (main.py)
+  |
+  v
+Repository Facade (database.py)
+  |
+  v
+Repository Interface (repository.py: TaskRepository)
+  |
+  v
+PostgreSQL Repository (postgres_repository.py: PostgresTaskRepository)
+  |
+  v
+PostgreSQL 16 in Docker (db service + pgdata named volume)
+```
+
+### Why PostgreSQL?
+- **Dedicated database server:** Runs as its own process in an isolated container rather than an embedded file, matching production backend architectures.
+- **Native concurrency & types:** Supports concurrent connections via connection pooling (`psycopg_pool.ConnectionPool`), native `BOOLEAN` columns, `SERIAL` auto-incrementing IDs, and `RETURNING *` clauses.
+- **Environment-parity:** Running both the API and PostgreSQL in Docker Compose eliminates "works on my machine" differences.
+
+## 2. Repository Abstraction & What Changed in `main.py`
+
+- **`repository.py` (`TaskRepository`):** Abstract base class defining `init_db`, `close`, `health_check`, `list_tasks`, `get_task`, `get_stats`, `create_task`, `update_task`, `delete_task`, and `reset_tasks`.
+- **`postgres_repository.py` (`PostgresTaskRepository`):** Implements `TaskRepository` using `psycopg` 3 (`psycopg[binary,pool]`) with:
+  - `DATABASE_URL` loaded from `.env` via `python-dotenv` (normalizing `postgres://` to `postgresql://` if needed).
+  - Startup readiness probe (`SELECT 1` with bounded retries) so the API waits cleanly if PostgreSQL is still initializing.
+  - Connection pooling (`ConnectionPool`) and clean pool shutdown on app exit.
+  - Parameterized SQL (`%s` placeholders) for all user-controlled values.
+  - Idempotent schema creation from `sql/init.sql` and seed-once insertion of the 3 default tasks only when `tasks` is empty.
+- **`database.py`:** Acts as a thin facade delegating the A2 module-level functions (`list_tasks_db`, `get_task_db`, etc.) to the active `TaskRepository` instance.
+- **Honest statement on `main.py`:** All 5 CRUD route handlers (`/tasks`, `/tasks/{task_id}`, `POST /tasks`, `PUT /tasks/{task_id}`, `DELETE /tasks/{task_id}`), `/`, `/stats`, `/reset`, Pydantic models, and `400`/`404` exception handlers remain **unchanged** in behavior and code. Two minimal updates were made in `main.py`:
+  1. `lifespan` now calls `close_db()` on shutdown to close the PostgreSQL connection pool cleanly.
+  2. `GET /health` now runs `health_check_db()` (`SELECT 1`) and returns `{"status": "ok", "db": "ok"}` (or `503` if PostgreSQL is unreachable).
+
+## 3. Database Schema (`sql/init.sql`)
+
+```sql
+CREATE TABLE IF NOT EXISTS tasks (
+    id SERIAL PRIMARY KEY,
+    title TEXT NOT NULL,
+    done BOOLEAN NOT NULL DEFAULT FALSE
+);
+```
+
+- Mounted into the PostgreSQL container at `/docker-entrypoint-initdb.d/init.sql` for first-time initialization.
+- Also executed idempotently by `PostgresTaskRepository.init_db()` on application startup, followed by seeding the 3 example tasks only if `SELECT COUNT(*) FROM tasks` is `0`.
+
+## 4. Docker, Compose & Persistence
+
+- **`Dockerfile`:** Based on `python:3.13-slim`, installs `requirements.txt` first for layer caching, copies only runtime files (`main.py`, `database.py`, `repository.py`, `postgres_repository.py`, `sql/`), switches to a non-root user (`appuser`), and runs `uvicorn main:app --host 0.0.0.0 --port 8000`. `.dockerignore` excludes `.env`, `.git`, `*.db`, tests, and caches.
+- **`docker-compose.yml`:**
+  - `db` service: `postgres:16-alpine`, configured via environment variables, exposes `5432:5432`, mounts `./sql/init.sql` and named volume `pgdata:/var/lib/postgresql/data`, and defines a `pg_isready` health check.
+  - `api` service: builds from `Dockerfile`, loads `.env` via `env_file`, exposes `8000:8000`, and uses `depends_on: db: condition: service_healthy`.
+- **Named volume (`pgdata`):** Stores PostgreSQL's data directory outside the disposable container filesystem so rows survive `docker compose down` and container recreations.
+
+## 5. Environment Configuration
+
+Copy `.env.example` to `.env` before starting the stack (`.env` is git-ignored; `.env.example` is committed):
+
+```bash
+# Linux / macOS / Git Bash
+cp .env.example .env
+
+# Windows PowerShell
+Copy-Item .env.example .env
+```
+
+| Variable | Description | Example / Default |
+|----------|-------------|-------------------|
+| `POSTGRES_USER` | PostgreSQL superuser name | `postgres` |
+| `POSTGRES_PASSWORD` | PostgreSQL password (keep secret in `.env`) | `dev` |
+| `POSTGRES_DB` | Database name created on first init | `tasks` |
+| `DATABASE_URL` | Connection string used by the FastAPI app (`db` inside Compose, `localhost` when running `uvicorn` locally) | `postgresql://postgres:dev@db:5432/tasks` |
+
+## 6. Running the Stack
+
+Start both PostgreSQL and the FastAPI application with one command:
+
+```bash
+docker compose up --build
+```
+
+Or in detached mode:
+
+```bash
+docker compose up -d --build
+```
+
+Stop the stack **without** deleting the database volume:
+
+```bash
+docker compose down
+```
+
+> **WARNING — Destructive Command:** To intentionally delete the database volume and wipe all persisted PostgreSQL data, run:
+> ```bash
+> docker compose down -v
+> ```
+
+## 7. API Testing & Live `curl` Output
+
+All A2 endpoints remain operational on `http://localhost:8000`:
+
+```text
+$ curl.exe -s -i http://localhost:8000/health
+HTTP/1.1 200 OK
+date: Sat, 05 Dec 2026 14:22:04 GMT
+server: uvicorn
+content-length: 25
+content-type: application/json
+
+{"status":"ok","db":"ok"}
+```
+
+## 8. Automated Tests & Actual Results
+
+1. **API contract & repository unit tests (isolated temporary SQLite test double):**
+   ```bash
+   python -m pytest test_api.py -v
+   ```
+   Observed result: `11 passed in 7.83s`.
+
+2. **Full test suite against an isolated PostgreSQL database (`tasks_test`):**
+   ```powershell
+   docker exec task-api-db-1 psql -U postgres -c "CREATE DATABASE tasks_test;"
+   $env:TEST_DATABASE_URL = "postgresql://postgres:dev@localhost:5432/tasks_test"
+   python -m pytest test_api.py -v
+   ```
+   Observed result: `11 passed in 11.23s` (followed by dropping `tasks_test`).
+
+## 9. Persistence Verification (Observed Results)
+
+Verified against the live Docker Compose stack:
+
+1. Created two tasks (`Persist Task One`, `Persist Task Two`), updated task `4` (`done: true`), and created/deleted a temporary task (`DELETE` -> `204`):
+   - `Created t1={"id":4,"title":"Persist Task One","done":false}`
+   - `Created t2={"id":5,"title":"Persist Task Two","done":false}`
+   - `Updated t1={"id":4,"title":"Persist Task One","done":true}`
+   - `Deleted t3 status=204`
+2. Restarted only the `api` container (`docker compose restart api`):
+   - `GET /tasks` returned all 5 tasks (`id` 1–5) with task `4` (`done: true`) and task `5` (`done: false`) intact.
+3. Stopped and removed all containers (`docker compose down`), then started them again (`docker compose up -d`):
+   - `GET /tasks` returned the exact same 5 tasks:
+     `[{"id":1,"title":"Buy milk","done":false},{"id":2,"title":"Walk the dog","done":false},{"id":3,"title":"Write README","done":true},{"id":4,"title":"Persist Task One","done":true},{"id":5,"title":"Persist Task Two","done":false}]`
+4. Verified directly inside PostgreSQL (`docker exec task-api-db-1 psql -U postgres -d tasks -c "\dt"` and `SELECT * FROM tasks ORDER BY id;`):
+   ```text
+            List of relations
+    Schema | Name  | Type  |  Owner
+   --------+-------+-------+----------
+    public | tasks | table | postgres
+   (1 row)
+
+    id |      title       | done
+   ----+------------------+------
+     1 | Buy milk         | f
+     2 | Walk the dog     | f
+     3 | Write README     | t
+     4 | Persist Task One | t
+     5 | Persist Task Two | f
+   (5 rows)
+   ```
+
+## 10. Optional Stretch Goals Status
+
+- **Real DB health check (`GET /health` with `SELECT 1`):** Implemented (`{"status": "ok", "db": "ok"}`).
+- **Redis & `EXPLAIN ANALYZE`:** Not implemented in this submission (kept focus on mandatory A3 requirements).
+
+## 11. A3 Completion Checklist
+
+- [x] PostgreSQL runs in Docker (`postgres:16-alpine`)
+- [x] Persistent named volume (`pgdata`) stores PostgreSQL data
+- [x] Application reads `DATABASE_URL` from `.env` (`.env` git-ignored, `.env.example` committed)
+- [x] Schema initialized via `sql/init.sql` and seeded once when empty
+- [x] `PostgresTaskRepository` implements `TaskRepository` with parameterized SQL (`%s`)
+- [x] Existing A2 CRUD endpoints, bonus endpoints (`/stats`, `/reset`, `/health`, filters), and `400`/`404` behavior preserved
+- [x] Entire stack starts with `docker compose up`
+- [x] Persistence verified across both `docker compose restart api` and `docker compose down` / `docker compose up -d`
+- [x] Automated tests pass against both isolated test double and isolated PostgreSQL database
