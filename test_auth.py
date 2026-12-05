@@ -112,3 +112,30 @@ def test_login_success_returns_200_with_tokens(auth_client):
     data = resp.json()
     assert data["access_token"] == "mock-access-jwt"
     assert data["refresh_token"] == "mock-refresh-token"
+
+
+def test_public_info_returns_200_without_token(auth_client):
+    client, _ = auth_client
+    resp = client.get("/public/info")
+    assert resp.status_code == 200
+    assert resp.json() == {"message": "Welcome stranger! This info is public."}
+
+
+def test_protected_profile_missing_or_malformed_token_returns_401(auth_client):
+    client, _ = auth_client
+
+    r_missing = client.get("/protected/profile")
+    assert r_missing.status_code == 401
+    assert r_missing.json() == {"error": "Access token required"}
+
+    r_bad_scheme = client.get(
+        "/protected/profile", headers={"Authorization": "Basic abc123"}
+    )
+    assert r_bad_scheme.status_code == 401
+    assert r_bad_scheme.json() == {"error": "Access token required"}
+
+    r_empty_token = client.get(
+        "/protected/profile", headers={"Authorization": "Bearer   "}
+    )
+    assert r_empty_token.status_code == 401
+    assert r_empty_token.json() == {"error": "Access token required"}

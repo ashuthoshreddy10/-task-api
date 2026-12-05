@@ -285,6 +285,26 @@ def login(payload: AuthCredentials):
     }
 
 
+# ---------------------------------------------------------------------------
+# A4 Stage 2: Public & Protected Routes
+# ---------------------------------------------------------------------------
+
+@app.get("/public/info", summary="Public information endpoint")
+def public_info():
+    return {"message": "Welcome stranger! This info is public."}
+
+
+@app.get("/protected/profile", summary="Protected user profile")
+def protected_profile(request: Request):
+    auth_header = request.headers.get("Authorization", "")
+    parts = auth_header.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+        raise HTTPException(status_code=401, detail="Access token required")
+
+    token = parts[1].strip()
+    return {"message": "Token received", "token_present": bool(token)}
+
+
 if __name__ == "__main__":
     import uvicorn
 
