@@ -7,7 +7,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from typing import Optional
 
-from auth import get_port, init_supabase
+from auth import get_port, get_supabase_client, init_supabase
+from supabase_auth.errors import AuthApiError
 from database import (
     close_db,
     create_task_db,
@@ -68,6 +69,33 @@ class Task(BaseModel):
     id: int
     title: str
     done: bool
+
+
+class AuthCredentials(BaseModel):
+    email: str
+    password: str
+
+    @field_validator("email")
+    @classmethod
+    def email_not_empty(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("email must not be empty")
+        return v.strip()
+
+    @field_validator("password")
+    @classmethod
+    def password_not_empty(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("password must not be empty")
+        return v
+
+
+def _serialize_supabase_obj(obj) -> dict:
+    if isinstance(obj, dict):
+        return obj
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump(mode="json")
+    return dict(vars(obj))
 
 
 @app.exception_handler(RequestValidationError)
@@ -203,6 +231,58 @@ def stats():
 @app.post("/reset", response_model=list[Task], summary="Reset to example tasks")
 def reset():
     return reset_tasks_db()
+
+
+# ---------------------------------------------------------------------------
+# A4 Stage 1: Authentication (Signup & Login)
+# ---------------------------------------------------------------------------
+
+@app.post(
+    "/auth/signup",
+    status_code=status.HTTP_201_CREATED,
+    summary="Register a new user",
+)
+def signup(payload: AuthCredentials):
+    try:
+        supabase = get_supabase_client()
+        response = supabase.auth.sign_up(
+            {"email": payload.email, "password": payload.password}
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AuthApiError as exc:
+        status_code = exc.status if exc.status and 400 <= exc.status < 500 else 400
+        raise HTTPException(status_code=status_code, detail=exc.message) from exc
+
+    user = getattr(response, "user", None)
+    if user is None:
+        raise HTTPException(status_code=400, detail="Could not create user")
+    return {"user": _serialize_supabase_obj(user)}
+
+
+@app.post("/auth/login", summary="Log in and receive JWT tokens")
+def login(payload: AuthCredentials):
+    try:
+        supabase = get_supabase_client()
+        response = supabase.auth.sign_in_with_password(
+            {"email": payload.email, "password": payload.password}
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AuthApiError as exc:
+        raise HTTPException(
+            status_code=401, detail="Invalid login credentials"
+        ) from exc
+
+    session = getattr(response, "session", None)
+    if session is None or not getattr(session, "access_token", None):
+        raise HTTPException(status_code=401, detail="Invalid login credentials")
+
+    return {
+        "access_token": session.access_token,
+        "refresh_token": session.refresh_token,
+        "token_type": "bearer",
+    }
 
 
 if __name__ == "__main__":
