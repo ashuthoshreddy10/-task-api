@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from typing import Optional
 
-from database import init_db
+from database import get_stats_db, get_task_db, init_db, list_tasks_db
 
 
 @asynccontextmanager
@@ -133,26 +133,12 @@ def list_tasks(
     - search: case-insensitive substring match on title
     - limit / offset: pagination
     """
-    result = tasks
-
-    if done is not None:
-        result = [t for t in result if t["done"] == done]
-
-    if search:
-        needle = search.lower()
-        result = [t for t in result if needle in t["title"].lower()]
-
-    if limit is not None:
-        result = result[offset : offset + limit]
-    elif offset:
-        result = result[offset:]
-
-    return result
+    return list_tasks_db(done=done, search=search, limit=limit, offset=offset)
 
 
 @app.get("/tasks/{task_id}", response_model=Task, summary="Get a single task")
 def get_task(task_id: int):
-    task = next((t for t in tasks if t["id"] == task_id), None)
+    task = get_task_db(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
     return task
@@ -218,9 +204,7 @@ def delete_task(task_id: int):
 
 @app.get("/stats", summary="Task stats")
 def stats():
-    total = len(tasks)
-    done_count = sum(1 for t in tasks if t["done"])
-    return {"total": total, "done": done_count, "open": total - done_count}
+    return get_stats_db()
 
 
 @app.post("/reset", response_model=list[Task], summary="Reset to example tasks")

@@ -60,3 +60,75 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 )
     finally:
         conn.close()
+
+
+def list_tasks_db(
+    done: Optional[bool] = None,
+    search: Optional[str] = None,
+    limit: Optional[int] = None,
+    offset: int = 0,
+    db_path: Optional[Path] = None,
+) -> list[dict]:
+    """Fetch tasks from SQLite with optional filtering, search, and pagination."""
+    query = "SELECT id, title, done FROM tasks"
+    conditions: list[str] = []
+    params: list[object] = []
+
+    if done is not None:
+        conditions.append("done = ?")
+        params.append(int(done))
+
+    if search:
+        conditions.append("INSTR(LOWER(title), ?) > 0")
+        params.append(search.lower())
+
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
+
+    query += " ORDER BY id ASC"
+
+    if limit is not None:
+        query += " LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+    elif offset:
+        query += " LIMIT -1 OFFSET ?"
+        params.append(offset)
+
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(query, params).fetchall()
+        return [row_to_task(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def get_task_db(task_id: int, db_path: Optional[Path] = None) -> Optional[dict]:
+    """Fetch a single task by ID from SQLite, or None if not found."""
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute(
+            "SELECT id, title, done FROM tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+        return row_to_task(row) if row is not None else None
+    finally:
+        conn.close()
+
+
+def get_stats_db(db_path: Optional[Path] = None) -> dict:
+    """Compute total, done, and open task counts from SQLite."""
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN done = 1 THEN 1 ELSE 0 END), 0) AS done_count
+            FROM tasks
+            """
+        ).fetchone()
+        total = row["total"]
+        done_count = row["done_count"]
+        return {"total": total, "done": done_count, "open": total - done_count}
+    finally:
+        conn.close()
