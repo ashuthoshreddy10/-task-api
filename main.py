@@ -9,10 +9,13 @@ from typing import Optional
 
 from database import (
     create_task_db,
+    delete_task_db,
     get_stats_db,
     get_task_db,
     init_db,
     list_tasks_db,
+    reset_tasks_db,
+    update_task_db,
 )
 
 
@@ -28,20 +31,6 @@ app = FastAPI(
     description="A SQLite-backed CRUD API for managing a to-do list.",
     lifespan=lifespan,
 )
-
-# ---------------------------------------------------------------------------
-# Stage 2: in-memory "database" — just a list of dicts, gone on restart.
-# ---------------------------------------------------------------------------
-
-DEFAULT_TASKS = [
-    {"id": 1, "title": "Buy milk", "done": False},
-    {"id": 2, "title": "Walk the dog", "done": False},
-    {"id": 3, "title": "Write README", "done": True},
-]
-
-tasks: list[dict] = [dict(t) for t in DEFAULT_TASKS]
-next_id: int = 4  # next free id to hand out on create
-
 
 # ---------------------------------------------------------------------------
 # Request/response models (Pydantic gives us validation + OpenAPI for free)
@@ -170,8 +159,7 @@ def create_task(payload: TaskCreate):
 
 @app.put("/tasks/{task_id}", response_model=Task, summary="Update a task")
 def update_task(task_id: int, payload: TaskUpdate):
-    task = next((t for t in tasks if t["id"] == task_id), None)
-    if task is None:
+    if get_task_db(task_id) is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
 
     if payload.title is None and payload.done is None:
@@ -179,12 +167,9 @@ def update_task(task_id: int, payload: TaskUpdate):
             status_code=400, detail="Provide at least one of: title, done"
         )
 
-    if payload.title is not None:
-        task["title"] = payload.title.strip()
-    if payload.done is not None:
-        task["done"] = payload.done
-
-    return task
+    new_title = payload.title.strip() if payload.title is not None else None
+    updated = update_task_db(task_id, title=new_title, done=payload.done)
+    return updated
 
 
 @app.delete(
@@ -193,10 +178,9 @@ def update_task(task_id: int, payload: TaskUpdate):
     summary="Delete a task",
 )
 def delete_task(task_id: int):
-    task = next((t for t in tasks if t["id"] == task_id), None)
-    if task is None:
+    deleted = delete_task_db(task_id)
+    if not deleted:
         raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
-    tasks.remove(task)
     return None
 
 
@@ -211,7 +195,4 @@ def stats():
 
 @app.post("/reset", response_model=list[Task], summary="Reset to example tasks")
 def reset():
-    global tasks, next_id
-    tasks = [dict(t) for t in DEFAULT_TASKS]
-    next_id = len(DEFAULT_TASKS) + 1
-    return tasks
+    return reset_tasks_db()

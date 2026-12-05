@@ -147,3 +147,61 @@ def create_task_db(title: str, db_path: Optional[Path] = None) -> dict:
         return {"id": task_id, "title": title, "done": False}
     finally:
         conn.close()
+
+
+def update_task_db(
+    task_id: int,
+    title: Optional[str] = None,
+    done: Optional[bool] = None,
+    db_path: Optional[Path] = None,
+) -> Optional[dict]:
+    """Update a task's title and/or done status in SQLite, or return None if not found."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            row = conn.execute(
+                "SELECT id, title, done FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                return None
+
+            new_title = title if title is not None else row["title"]
+            new_done = int(done) if done is not None else row["done"]
+            conn.execute(
+                "UPDATE tasks SET title = ?, done = ? WHERE id = ?",
+                (new_title, new_done, task_id),
+            )
+            return {"id": task_id, "title": new_title, "done": bool(new_done)}
+    finally:
+        conn.close()
+
+
+def delete_task_db(task_id: int, db_path: Optional[Path] = None) -> bool:
+    """Delete a task by ID from SQLite. Return True if a row was deleted."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "DELETE FROM tasks WHERE id = ?",
+                (task_id,),
+            )
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def reset_tasks_db(db_path: Optional[Path] = None) -> list[dict]:
+    """Reset the tasks table to the 3 default example tasks."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            conn.execute("DELETE FROM tasks")
+            conn.execute("DELETE FROM sqlite_sequence WHERE name = 'tasks'")
+            conn.executemany(
+                "INSERT INTO tasks (title, done) VALUES (?, ?)",
+                [(t["title"], int(t["done"])) for t in DEFAULT_TASKS],
+            )
+    finally:
+        conn.close()
+    return list_tasks_db(db_path=db_path)
