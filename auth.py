@@ -3,6 +3,7 @@ import os
 from typing import Optional
 
 from dotenv import load_dotenv
+from fastapi import HTTPException, Request
 from supabase import Client, create_client
 
 load_dotenv()
@@ -62,3 +63,43 @@ def init_supabase() -> bool:
     get_supabase_client()
     logger.info("Server running and connected to Supabase")
     return True
+
+
+def serialize_supabase_obj(obj) -> dict:
+    """Convert a Supabase/Pydantic model or object into a plain dict."""
+    if isinstance(obj, dict):
+        return obj
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump(mode="json")
+    return dict(vars(obj))
+
+
+def extract_bearer_token(auth_header: str) -> str:
+    """Extract a Bearer token from an Authorization header or raise 401."""
+    parts = auth_header.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+        raise HTTPException(status_code=401, detail="Access token required")
+    return parts[1].strip()
+
+
+def get_current_user(request: Request) -> dict:
+    """Reusable FastAPI dependency that verifies the Bearer token via Supabase."""
+    token = extract_bearer_token(request.headers.get("Authorization", ""))
+    try:
+        supabase = get_supabase_client()
+        response = supabase.auth.get_user(token)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired token") from exc
+
+    user = getattr(response, "user", None)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+    user_dict = serialize_supabase_obj(user)
+    return {
+        "id": user_dict.get("id"),
+        "email": user_dict.get("email"),
+        "created_at": user_dict.get("created_at"),
+    }

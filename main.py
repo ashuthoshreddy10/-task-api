@@ -1,13 +1,19 @@
 
 
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from typing import Optional
 
-from auth import get_port, get_supabase_client, init_supabase
+from auth import (
+    get_current_user,
+    get_port,
+    get_supabase_client,
+    init_supabase,
+    serialize_supabase_obj,
+)
 from supabase_auth.errors import AuthApiError
 from database import (
     close_db,
@@ -88,14 +94,6 @@ class AuthCredentials(BaseModel):
         if not v or not v.strip():
             raise ValueError("password must not be empty")
         return v
-
-
-def _serialize_supabase_obj(obj) -> dict:
-    if isinstance(obj, dict):
-        return obj
-    if hasattr(obj, "model_dump"):
-        return obj.model_dump(mode="json")
-    return dict(vars(obj))
 
 
 @app.exception_handler(RequestValidationError)
@@ -257,7 +255,7 @@ def signup(payload: AuthCredentials):
     user = getattr(response, "user", None)
     if user is None:
         raise HTTPException(status_code=400, detail="Could not create user")
-    return {"user": _serialize_supabase_obj(user)}
+    return {"user": serialize_supabase_obj(user)}
 
 
 @app.post("/auth/login", summary="Log in and receive JWT tokens")
@@ -295,33 +293,34 @@ def public_info():
 
 
 @app.get("/protected/profile", summary="Protected user profile")
-def protected_profile(request: Request):
-    auth_header = request.headers.get("Authorization", "")
-    parts = auth_header.split(" ", 1)
-    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
-        raise HTTPException(status_code=401, detail="Access token required")
+def protected_profile(current_user: dict = Depends(get_current_user)):
+    return {"user": current_user}
 
-    token = parts[1].strip()
+
+@app.get("/protected/dashboard", summary="Protected dashboard")
+def protected_dashboard(current_user: dict = Depends(get_current_user)):
+    return {
+        "message": f"Welcome to your dashboard, {current_user.get('email')}",
+        "user": current_user,
+    }
+
+
+@app.post(
+    "/auth/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Log out the authenticated user",
+)
+def logout(current_user: dict = Depends(get_current_user)):
     try:
         supabase = get_supabase_client()
-        response = supabase.auth.get_user(token)
+        supabase.auth.sign_out()
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=401, detail="Invalid or expired token") from exc
-
-    user = getattr(response, "user", None)
-    if user is None:
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
-
-    user_dict = _serialize_supabase_obj(user)
-    return {
-        "user": {
-            "id": user_dict.get("id"),
-            "email": user_dict.get("email"),
-            "created_at": user_dict.get("created_at"),
-        }
-    }
+        raise HTTPException(
+            status_code=500, detail="Failed to log out user"
+        ) from exc
+    return None
 
 
 if __name__ == "__main__":

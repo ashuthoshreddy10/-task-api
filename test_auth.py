@@ -179,3 +179,71 @@ def test_protected_profile_valid_token_returns_safe_user_metadata(auth_client):
         }
     }
     mock_supabase.auth.get_user.assert_called_once_with("valid.jwt.token")
+
+
+def test_protected_dashboard_reuses_auth_dependency(auth_client):
+    client, mock_supabase = auth_client
+
+    r_no_token = client.get("/protected/dashboard")
+    assert r_no_token.status_code == 401
+    assert r_no_token.json() == {"error": "Access token required"}
+
+    mock_supabase.auth.get_user.side_effect = AuthApiError(
+        "invalid JWT", 401, "bad_jwt"
+    )
+    r_bad = client.get(
+        "/protected/dashboard", headers={"Authorization": "Bearer bad.token"}
+    )
+    assert r_bad.status_code == 401
+    assert r_bad.json() == {"error": "Invalid or expired token"}
+
+    mock_supabase.auth.get_user.side_effect = None
+    mock_supabase.auth.get_user.return_value = SimpleNamespace(
+        user={
+            "id": "user-123",
+            "email": "test@example.com",
+            "created_at": "2026-12-05T10:00:00Z",
+        }
+    )
+    r_ok = client.get(
+        "/protected/dashboard", headers={"Authorization": "Bearer valid.jwt.token"}
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["user"]["email"] == "test@example.com"
+
+
+def test_logout_requires_auth_and_returns_204(auth_client):
+    client, mock_supabase = auth_client
+
+    r_unauth = client.post("/auth/logout")
+    assert r_unauth.status_code == 401
+    assert r_unauth.json() == {"error": "Access token required"}
+
+    mock_supabase.auth.get_user.return_value = SimpleNamespace(
+        user={
+            "id": "user-123",
+            "email": "test@example.com",
+            "created_at": "2026-12-05T10:00:00Z",
+        }
+    )
+    r_ok = client.post(
+        "/auth/logout", headers={"Authorization": "Bearer valid.jwt.token"}
+    )
+    assert r_ok.status_code == 204
+    assert r_ok.content == b""
+    mock_supabase.auth.sign_out.assert_called_once()
+
+
+def test_logout_failure_does_not_leak_token(auth_client):
+    client, mock_supabase = auth_client
+    secret_token = "super.secret.jwt.value"
+    mock_supabase.auth.get_user.return_value = SimpleNamespace(
+        user={"id": "user-123", "email": "test@example.com", "created_at": "2026-12-05T10:00:00Z"}
+    )
+    mock_supabase.auth.sign_out.side_effect = RuntimeError("sign_out failed")
+
+    resp = client.post(
+        "/auth/logout", headers={"Authorization": f"Bearer {secret_token}"}
+    )
+    assert resp.status_code == 503
+    assert secret_token not in resp.text
