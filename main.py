@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from typing import Optional
 
+from auth import get_port, init_supabase
 from database import (
     close_db,
     create_task_db,
@@ -24,6 +25,7 @@ from database import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    init_supabase()
     yield
     close_db()
 
@@ -201,3 +203,9 @@ def stats():
 @app.post("/reset", response_model=list[Task], summary="Reset to example tasks")
 def reset():
     return reset_tasks_db()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("main:app", host="0.0.0.0", port=get_port(), reload=True)

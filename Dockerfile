@@ -10,7 +10,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy only the runtime application files
-COPY main.py database.py repository.py postgres_repository.py ./
+COPY main.py auth.py database.py repository.py postgres_repository.py ./
 COPY sql ./sql
 
 # Run as a non-root user
