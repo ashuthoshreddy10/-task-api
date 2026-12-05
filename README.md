@@ -179,7 +179,24 @@ Actual observed result (`test_api.py`, using isolated temporary SQLite databases
 - `68d343d` — `Stage 2: insert into database`
 - `de633dc` — `Stage 3: update and delete with SQL`
 - `8c76d6d` — `Stage 4: explored SQLite`
-- `HEAD` — `Stage 5: database documentation`
+- `a71fdf7` — `Stage 5: database documentation`
+
+## AI vs me (Optional Stage 6: The AI Rematch)
+
+An alternative single-file SQLite implementation is included in [`ai-version/main.py`](ai-version/main.py) (tested in [`ai-version/test_ai_version.py`](ai-version/test_ai_version.py)) while keeping the main hand-built implementation untouched.
+
+### Initial AI Prompt
+> Build a FastAPI Task CRUD API in a single file backed by SQLite (`sqlite3`). Automatically create the `tasks` table (`id`, `title`, `done`) and seed 3 tasks if empty. Implement `GET /tasks`, `GET /tasks/{id}`, `POST /tasks`, `PUT /tasks/{id}`, and `DELETE /tasks/{id}` with parameterized SQL.
+
+### Concrete Differences Observed
+1. **What the AI implementation did better:** Used FastAPI's `Depends(get_db)` generator dependency injection so each HTTP request reuses a single `sqlite3.Connection` and closes it automatically via `yield`/`finally`, keeping route handlers concise.
+2. **What it got wrong or ignored:** It dropped the Week 1 API contract details — missing the custom `400` `RequestValidationError` handler (returning FastAPI's default `422` for `{}` on `POST /tasks`), missing the `{"error": ...}` error envelope (using FastAPI's default `{"detail": ...}`), allowing empty `{}` updates on `PUT`, and omitting `/health`, `/stats`, `/reset`, and `GET /tasks` query filters (`done`, `search`, `limit`, `offset`).
+3. **What the original prompt failed to specify:** The exact error JSON shape (`{"error": ...}` vs `{"detail": ...}`), `422` → `400` validation status translation, empty-`PUT` rejection, whitespace-only `title` validation, and the Week 1 bonus endpoints/query parameters.
+
+### Improved Prompt & What Changed
+> Extend the existing Week 1 FastAPI Task API in `main.py` to use `sqlite3` while preserving every Week 1 endpoint (`/`, `/health`, `/tasks`, `/tasks/{id}`, `/stats`, `/reset`), query parameter (`done`, `search`, `limit`, `offset`), Pydantic `400` validation handler, `{"error": ...}` error format, and `404` precedence. Anchor `tasks.db` to the project directory, seed 3 tasks atomically only when empty, and use parameterized SQL.
+
+**What changed:** Explicitly anchoring the prompt to the existing Week 1 contract, error envelope, `400` vs `422` behavior, and path anchoring prevents silent regressions.
 
 ## Assignment Checklist
 
