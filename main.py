@@ -1,15 +1,26 @@
 
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from typing import Optional
 
+from database import init_db
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
+
+
 app = FastAPI(
     title="Task API",
     version="1.0",
-    description="A small in-memory CRUD API for managing a to-do list.",
+    description="A SQLite-backed CRUD API for managing a to-do list.",
+    lifespan=lifespan,
 )
 
 # ---------------------------------------------------------------------------
