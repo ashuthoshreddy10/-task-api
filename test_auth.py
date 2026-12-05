@@ -247,3 +247,20 @@ def test_logout_failure_does_not_leak_token(auth_client):
     )
     assert resp.status_code == 503
     assert secret_token not in resp.text
+
+
+def test_openapi_has_http_bearer_security_scheme(auth_client):
+    client, _ = auth_client
+    resp = client.get("/openapi.json")
+    assert resp.status_code == 200
+    schema = resp.json()
+
+    schemes = schema.get("components", {}).get("securitySchemes", {})
+    assert "HTTPBearer" in schemes
+    assert schemes["HTTPBearer"]["type"] == "http"
+    assert schemes["HTTPBearer"]["scheme"] == "bearer"
+
+    assert {"HTTPBearer": []} in schema["paths"]["/protected/profile"]["get"]["security"]
+    assert {"HTTPBearer": []} in schema["paths"]["/protected/dashboard"]["get"]["security"]
+    assert {"HTTPBearer": []} in schema["paths"]["/auth/logout"]["post"]["security"]
+    assert "security" not in schema["paths"]["/public/info"]["get"]

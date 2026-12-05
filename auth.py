@@ -3,7 +3,8 @@ import os
 from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from supabase import Client, create_client
 
 load_dotenv()
@@ -11,6 +12,7 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 _supabase_client: Optional[Client] = None
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def get_port() -> int:
@@ -82,9 +84,18 @@ def extract_bearer_token(auth_header: str) -> str:
     return parts[1].strip()
 
 
-def get_current_user(request: Request) -> dict:
+def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+) -> dict:
     """Reusable FastAPI dependency that verifies the Bearer token via Supabase."""
-    token = extract_bearer_token(request.headers.get("Authorization", ""))
+    if (
+        credentials is None
+        or credentials.scheme.lower() != "bearer"
+        or not credentials.credentials.strip()
+    ):
+        raise HTTPException(status_code=401, detail="Access token required")
+
+    token = credentials.credentials.strip()
     try:
         supabase = get_supabase_client()
         response = supabase.auth.get_user(token)
