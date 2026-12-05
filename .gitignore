@@ -4,5 +4,9 @@ __pycache__/
 venv/
 env/
 .env
+.env.*
+!.env.example
 *.db
 .pytest_cache/
+pgdata/
+postgres_data/

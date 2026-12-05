@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+.env.*
+.pytest_cache
+__pycache__
+*.pyc
+*.db
+.venv
+venv
+env
+ai-version
+*.png
+README.md
+explore_sqlite.py
+test_api.py
