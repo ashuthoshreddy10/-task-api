@@ -132,3 +132,18 @@ def get_stats_db(db_path: Optional[Path] = None) -> dict:
         return {"total": total, "done": done_count, "open": total - done_count}
     finally:
         conn.close()
+
+
+def create_task_db(title: str, db_path: Optional[Path] = None) -> dict:
+    """Insert a new task into SQLite and return the created task."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO tasks (title, done) VALUES (?, ?)",
+                (title, 0),
+            )
+            task_id = cursor.lastrowid
+        return {"id": task_id, "title": title, "done": False}
+    finally:
+        conn.close()

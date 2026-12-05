@@ -7,7 +7,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from typing import Optional
 
-from database import get_stats_db, get_task_db, init_db, list_tasks_db
+from database import (
+    create_task_db,
+    get_stats_db,
+    get_task_db,
+    init_db,
+    list_tasks_db,
+)
 
 
 @asynccontextmanager
@@ -155,11 +161,7 @@ def get_task(task_id: int):
     summary="Create a task",
 )
 def create_task(payload: TaskCreate):
-    global next_id
-    new_task = {"id": next_id, "title": payload.title.strip(), "done": False}
-    tasks.append(new_task)
-    next_id += 1
-    return new_task
+    return create_task_db(payload.title.strip())
 
 
 # ---------------------------------------------------------------------------
