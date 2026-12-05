@@ -8,10 +8,12 @@ from pydantic import BaseModel, field_validator
 from typing import Optional
 
 from database import (
+    close_db,
     create_task_db,
     delete_task_db,
     get_stats_db,
     get_task_db,
+    health_check_db,
     init_db,
     list_tasks_db,
     reset_tasks_db,
@@ -23,12 +25,13 @@ from database import (
 async def lifespan(app: FastAPI):
     init_db()
     yield
+    close_db()
 
 
 app = FastAPI(
     title="Task API",
     version="1.0",
-    description="A SQLite-backed CRUD API for managing a to-do list.",
+    description="A PostgreSQL-backed CRUD API for managing a to-do list.",
     lifespan=lifespan,
 )
 
@@ -105,8 +108,10 @@ def root():
 
 @app.get("/health", summary="Health check")
 def health():
-    """Simple liveness check — the kind real services expose."""
-    return {"status": "ok"}
+    """Health check that verifies database connectivity."""
+    if not health_check_db():
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    return {"status": "ok", "db": "ok"}
 
 
 # ---------------------------------------------------------------------------
