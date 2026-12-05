@@ -302,7 +302,26 @@ def protected_profile(request: Request):
         raise HTTPException(status_code=401, detail="Access token required")
 
     token = parts[1].strip()
-    return {"message": "Token received", "token_present": bool(token)}
+    try:
+        supabase = get_supabase_client()
+        response = supabase.auth.get_user(token)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired token") from exc
+
+    user = getattr(response, "user", None)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+    user_dict = _serialize_supabase_obj(user)
+    return {
+        "user": {
+            "id": user_dict.get("id"),
+            "email": user_dict.get("email"),
+            "created_at": user_dict.get("created_at"),
+        }
+    }
 
 
 if __name__ == "__main__":

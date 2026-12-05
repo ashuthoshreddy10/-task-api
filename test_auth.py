@@ -139,3 +139,43 @@ def test_protected_profile_missing_or_malformed_token_returns_401(auth_client):
     )
     assert r_empty_token.status_code == 401
     assert r_empty_token.json() == {"error": "Access token required"}
+
+
+def test_protected_profile_invalid_or_tampered_token_returns_401(auth_client):
+    client, mock_supabase = auth_client
+    mock_supabase.auth.get_user.side_effect = AuthApiError(
+        "invalid JWT", 401, "bad_jwt"
+    )
+
+    resp = client.get(
+        "/protected/profile", headers={"Authorization": "Bearer tampered.jwt.token"}
+    )
+    assert resp.status_code == 401
+    assert resp.json() == {"error": "Invalid or expired token"}
+    mock_supabase.auth.get_user.assert_called_once_with("tampered.jwt.token")
+
+
+def test_protected_profile_valid_token_returns_safe_user_metadata(auth_client):
+    client, mock_supabase = auth_client
+    mock_supabase.auth.get_user.return_value = SimpleNamespace(
+        user={
+            "id": "user-123",
+            "email": "test@example.com",
+            "created_at": "2026-12-05T10:00:00Z",
+            "app_metadata": {"provider": "email"},
+            "aud": "authenticated",
+        }
+    )
+
+    resp = client.get(
+        "/protected/profile", headers={"Authorization": "Bearer valid.jwt.token"}
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "user": {
+            "id": "user-123",
+            "email": "test@example.com",
+            "created_at": "2026-12-05T10:00:00Z",
+        }
+    }
+    mock_supabase.auth.get_user.assert_called_once_with("valid.jwt.token")
